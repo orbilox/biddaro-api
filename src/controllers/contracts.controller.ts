@@ -4,6 +4,7 @@ import { sendSuccess, sendError, sendNotFound, sendForbidden } from '../utils/re
 import { getPagination, buildPaginatedResult } from '../utils/pagination';
 import { config } from '../config';
 import { sendEscrowFundedEmail, sendMilestoneApprovedEmail } from '../utils/email';
+import { formatMoney } from '../utils/money';
 import { sendPushToUser, userWantsPush } from '../utils/push';
 import { getConnectCost } from '../utils/connectCost';
 import type { AuthenticatedRequest } from '../types';
@@ -78,7 +79,7 @@ export async function fundEscrow(req: AuthenticatedRequest, res: Response): Prom
   if (!wallet || Number(wallet.balance) < escrowAmount) {
     sendError(
       res,
-      `Insufficient wallet balance. You need $${escrowAmount.toFixed(2)} but your balance is $${Number(wallet?.balance ?? 0).toFixed(2)}. Please deposit funds first.`,
+      `Insufficient wallet balance. You need ${formatMoney(escrowAmount, contract.currency)} but your balance is ${formatMoney(Number(wallet?.balance ?? 0), contract.currency)}. Please deposit funds first.`,
       400,
     );
     return;
@@ -112,7 +113,7 @@ export async function fundEscrow(req: AuthenticatedRequest, res: Response): Prom
 
   await notify(contract.contractorId, 'escrow_funded',
     'Escrow Funded 🔒',
-    `The client has funded the escrow ($${escrowAmount.toFixed(2)}). You can now start working!`,
+    `The client has funded the escrow (${formatMoney(escrowAmount, contract.currency)}). You can now start working!`,
     { contractId: contract.id });
 
   // Fire-and-forget: email contractor that escrow is funded
@@ -124,7 +125,7 @@ export async function fundEscrow(req: AuthenticatedRequest, res: Response): Prom
     if (contractor && poster && job) return sendEscrowFundedEmail({
       contractorEmail: contractor.email, contractorName: contractor.firstName,
       posterName: poster.firstName, jobTitle: job.title,
-      contractId: contract.id, amount: escrowAmount,
+      contractId: contract.id, amount: escrowAmount, currency: contract.currency,
     });
   }).catch(err => console.error('[EMAIL] escrow_funded:', err));
 
@@ -173,7 +174,7 @@ export async function fundMilestoneEscrow(req: AuthenticatedRequest, res: Respon
   if (!wallet || Number(wallet.balance) < milestoneAmount) {
     sendError(
       res,
-      `Insufficient wallet balance. You need $${milestoneAmount.toFixed(2)} but your balance is $${Number(wallet?.balance ?? 0).toFixed(2)}. Please deposit funds first.`,
+      `Insufficient wallet balance. You need ${formatMoney(milestoneAmount, contract.currency)} but your balance is ${formatMoney(Number(wallet?.balance ?? 0), contract.currency)}. Please deposit funds first.`,
       400,
     );
     return;
@@ -221,7 +222,7 @@ export async function fundMilestoneEscrow(req: AuthenticatedRequest, res: Respon
     contract.contractorId,
     'milestone_escrow_funded',
     'Milestone Escrow Funded 🔒',
-    `Client funded escrow for milestone "${milestone.title as string}" ($${milestoneAmount.toFixed(2)}). You can now start work on it!`,
+    `Client funded escrow for milestone "${milestone.title as string}" (${formatMoney(milestoneAmount, contract.currency)}). You can now start work on it!`,
     { contractId: contract.id },
   );
 
@@ -406,7 +407,7 @@ export async function approveMilestone(req: AuthenticatedRequest, res: Response)
   const mTitle = milestone.title as string;
   await notify(contract.contractorId, 'payment_released',
     'Payment Released! 💰',
-    `$${contractorPayout.toFixed(2)} has been released for milestone "${mTitle}".`,
+    `${formatMoney(contractorPayout, contract.currency)} has been released for milestone "${mTitle}".`,
     { contractId: contract.id });
 
   if (allApproved) {
@@ -432,7 +433,7 @@ export async function approveMilestone(req: AuthenticatedRequest, res: Response)
     });
   }).catch(err => console.error('[EMAIL] milestone_approved:', err));
 
-  sendSuccess(res, null, `$${contractorPayout.toFixed(2)} released to contractor${allApproved ? ' — Contract completed!' : ''}`);
+  sendSuccess(res, null, `${formatMoney(contractorPayout, contract.currency)} released to contractor${allApproved ? ' — Contract completed!' : ''}`);
 }
 
 // ─── Update milestones ────────────────────────────────────────────────────────
@@ -504,7 +505,7 @@ export async function completeContract(req: AuthenticatedRequest, res: Response)
 
   await notify(contract.contractorId, 'contract_completed',
     'Contract Completed! 🎉',
-    `Your contract has been completed. $${contractorPayout.toFixed(2)} has been added to your wallet.`,
+    `Your contract has been completed. ${formatMoney(contractorPayout, contract.currency)} has been added to your wallet.`,
     { contractId: contract.id });
 
   sendSuccess(res, null, 'Contract completed and payment released');

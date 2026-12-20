@@ -3,6 +3,7 @@ import { prisma } from '../config/database';
 import { sendSuccess, sendCreated, sendError, sendNotFound, sendForbidden } from '../utils/response';
 import { getPagination, buildPaginatedResult } from '../utils/pagination';
 import { sendBidReceivedEmail, sendBidAcceptedEmail } from '../utils/email';
+import { formatMoney } from '../utils/money';
 import { sendPushToUser, userWantsPush } from '../utils/push';
 import { getConnectCost } from '../utils/connectCost';
 import type { AuthenticatedRequest } from '../types';
@@ -122,7 +123,7 @@ export async function createBid(req: AuthenticatedRequest, res: Response): Promi
   await createNotification(
     job.posterId, 'bid_received',
     'New Bid Received',
-    `${bid.contractor.firstName} ${bid.contractor.lastName} submitted a bid of $${amount} on your job "${job.title}"`,
+    `${bid.contractor.firstName} ${bid.contractor.lastName} submitted a bid of ${formatMoney(Number(amount), job.currency)} on your job "${job.title}"`,
     { bidId: bid.id, jobId },
   );
 
@@ -132,7 +133,7 @@ export async function createBid(req: AuthenticatedRequest, res: Response): Promi
       if (poster) return sendBidReceivedEmail({
         posterEmail: poster.email, posterName: poster.firstName,
         contractorName: `${bid.contractor.firstName} ${bid.contractor.lastName}`,
-        jobTitle: job.title, bidAmount: bid.amount, jobId,
+        jobTitle: job.title, bidAmount: bid.amount, jobId, currency: job.currency,
       });
     }).catch(err => console.error('[EMAIL] bid_received:', err));
 
@@ -303,7 +304,7 @@ export async function acceptBid(req: AuthenticatedRequest, res: Response): Promi
       contractorEmail: contractor.email,
       contractorName: `${bid.contractor.firstName} ${bid.contractor.lastName}`,
       posterName: poster ? `${poster.firstName} ${poster.lastName}` : 'Client',
-      jobTitle: bid.job.title, contractId: contract.id, amount: bid.amount,
+      jobTitle: bid.job.title, contractId: contract.id, amount: bid.amount, currency: bid.job.currency,
     });
   }).catch(err => console.error('[EMAIL] bid_accepted:', err));
 

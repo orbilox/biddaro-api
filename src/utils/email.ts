@@ -21,12 +21,8 @@ const SENDER = () => ({
 
 const FRONTEND = () => process.env.FRONTEND_URL || 'https://biddaro.com';
 
-/** Format a money amount with the right currency symbol (deterministic, no ICU dependency). */
-function fmtMoney(amount: number, currency = 'USD'): string {
-  const symbols: Record<string, string> = { INR: '₹', USD: '$', AED: 'AED ', SGD: 'S$', GBP: '£', EUR: '€' };
-  const sym = symbols[currency] || `${currency} `;
-  return `${sym}${Math.round(amount).toLocaleString('en-US')}`;
-}
+/** Money is formatted in the job/contract's own currency — see utils/money.ts */
+import { formatMoney as fmtMoney } from './money';
 
 /** Minimal branded wrapper — orange header + white body + CTA button. */
 function brandedHtml(opts: {
@@ -245,18 +241,19 @@ export async function sendPasswordResetEmail(
 export async function sendBidReceivedEmail(opts: {
   posterEmail: string; posterName: string;
   contractorName: string; jobTitle: string;
-  bidAmount: number; jobId: string;
+  bidAmount: number; jobId: string; currency?: string;
 }): Promise<void> {
+  const money = fmtMoney(opts.bidAmount, opts.currency);
   await brevoSend({
     sender: SENDER(),
     to: [{ email: opts.posterEmail, name: opts.posterName }],
     subject: `New bid on your job: "${opts.jobTitle}"`,
     htmlContent: brandedHtml({
-      preheader: `${opts.contractorName} submitted a bid of $${opts.bidAmount.toFixed(2)}`,
+      preheader: `${opts.contractorName} submitted a bid of ${money}`,
       bodyTitle: 'You received a new bid 📋',
       bodyLines: [
         `Hi ${opts.posterName},`,
-        `<strong>${opts.contractorName}</strong> just submitted a bid of <strong>$${opts.bidAmount.toFixed(2)}</strong> on your job <strong>"${opts.jobTitle}"</strong>.`,
+        `<strong>${opts.contractorName}</strong> just submitted a bid of <strong>${money}</strong> on your job <strong>"${opts.jobTitle}"</strong>.`,
         'Review their proposal, portfolio and milestones, and accept the bid to create a contract.',
       ],
       ctaLink: `${FRONTEND()}/jobs/${opts.jobId}`,
@@ -298,7 +295,7 @@ export async function sendNewJobEmail(opts: {
 export async function sendBidAcceptedEmail(opts: {
   contractorEmail: string; contractorName: string;
   posterName: string; jobTitle: string;
-  contractId: string; amount: number;
+  contractId: string; amount: number; currency?: string;
 }): Promise<void> {
   await brevoSend({
     sender: SENDER(),
@@ -309,7 +306,7 @@ export async function sendBidAcceptedEmail(opts: {
       bodyTitle: 'Your bid was accepted! 🎉',
       bodyLines: [
         `Congratulations ${opts.contractorName}!`,
-        `<strong>${opts.posterName}</strong> accepted your bid of <strong>$${opts.amount.toFixed(2)}</strong> for <strong>"${opts.jobTitle}"</strong>.`,
+        `<strong>${opts.posterName}</strong> accepted your bid of <strong>${fmtMoney(opts.amount, opts.currency)}</strong> for <strong>"${opts.jobTitle}"</strong>.`,
         'A contract has been created. The client will fund the escrow before work begins.',
       ],
       ctaLink: `${FRONTEND()}/contracts/${opts.contractId}`,
@@ -322,18 +319,19 @@ export async function sendBidAcceptedEmail(opts: {
 export async function sendEscrowFundedEmail(opts: {
   contractorEmail: string; contractorName: string;
   posterName: string; jobTitle: string;
-  contractId: string; amount: number;
+  contractId: string; amount: number; currency?: string;
 }): Promise<void> {
+  const money = fmtMoney(opts.amount, opts.currency);
   await brevoSend({
     sender: SENDER(),
     to: [{ email: opts.contractorEmail, name: opts.contractorName }],
     subject: `Escrow funded — start work on "${opts.jobTitle}"`,
     htmlContent: brandedHtml({
-      preheader: `$${opts.amount.toFixed(2)} is locked in escrow. You can begin work now.`,
+      preheader: `${money} is locked in escrow. You can begin work now.`,
       bodyTitle: "Escrow funded — you're cleared to start 🔒",
       bodyLines: [
         `Hi ${opts.contractorName},`,
-        `<strong>${opts.posterName}</strong> has funded the escrow with <strong>$${opts.amount.toFixed(2)}</strong> for the contract on <strong>"${opts.jobTitle}"</strong>.`,
+        `<strong>${opts.posterName}</strong> has funded the escrow with <strong>${money}</strong> for the contract on <strong>"${opts.jobTitle}"</strong>.`,
         'Your payment is now secured. Begin work and submit each milestone for review when complete.',
       ],
       ctaLink: `${FRONTEND()}/contracts/${opts.contractId}`,
@@ -611,10 +609,11 @@ export async function sendInspectShareLinkEmail(opts: {
         `Report: <strong>${reportTitle}</strong>`,
         `You can view the full report, all findings, and section details using the link below. No account or login is required.`,
         `If you have any questions about the findings, please contact your inspector directly.`,
+        `<span style="display:inline-block;margin-top:8px;padding-top:14px;border-top:1px solid #f3f4f6;color:#6b7280;">Are you a contractor or inspector? Create and share professional inspection reports like this one in minutes — <a href="${FRONTEND()}/register?source=inspect_report&utm_source=inspect_share&utm_medium=email" style="color:#ea580c;font-weight:700;text-decoration:none;">Try Biddaro Inspect free &rarr;</a></span>`,
       ],
       ctaLink: publicPortalUrl,
       ctaLabel: 'View Inspection Report →',
-      footerNote: `This inspection report was prepared by ${inspectorName} using Biddaro Inspect.`,
+      footerNote: `Prepared by ${inspectorName} using Biddaro Inspect — create your own inspection reports free at ${FRONTEND()}/register`,
     }),
   });
 }
