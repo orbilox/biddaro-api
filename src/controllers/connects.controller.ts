@@ -4,49 +4,20 @@ import { prisma } from '../config/database';
 import { sendSuccess, sendError, sendNotFound } from '../utils/response';
 import { getPagination, buildPaginatedResult } from '../utils/pagination';
 import { razorpay } from '../utils/razorpay';
-import { stripe, stripeEnabled } from '../utils/stripe';
-import {
-  CONNECT_PACKAGES,
-  PackageKey,
-  getConnectCost,
-  resolveConnectCost,
-  CURRENCY_META,
-  currencyForCountry,
-  normalizeCurrency,
-} from '../utils/connectCost';
+import { CONNECT_PACKAGES, PackageKey, getConnectCost, resolveConnectCost } from '../utils/connectCost';
 import type { AuthenticatedRequest } from '../types';
 
 // ─── Get packages (public) ────────────────────────────────────────────────────
 
-export async function getConnectPackages(req: Request, res: Response): Promise<void> {
-  // Public route. Resolve the display currency from an explicit ?currency=,
-  // else from a ?country= hint, else default (INR). The response stays an
-  // ARRAY and keeps priceInPaise/priceInRupees for backward compatibility.
-  const currency = req.query.currency
-    ? normalizeCurrency(String(req.query.currency))
-    : currencyForCountry(req.query.country ? String(req.query.country) : null);
-  const meta = CURRENCY_META[currency];
-
-  const packages = Object.entries(CONNECT_PACKAGES).map(([key, p]) => {
-    const amountMinor = p.prices[currency];
-    const amount = amountMinor / meta.minorPerMajor;
-    return {
-      key,
-      connects: p.connects,
-      label: `${p.connects} Connects`,
-      // Localized pricing
-      currency,
-      symbol: meta.symbol,
-      gateway: meta.gateway,
-      amountMinor,
-      amount,                                   // major units: 149, 7, 2.5 …
-      display: `${meta.symbol}${amount}`,
-      perConnect: Math.round((amount / p.connects) * 100) / 100,
-      // Legacy INR fields (web/mobile clients still read these)
-      priceInPaise: p.prices.INR,
-      priceInRupees: p.prices.INR / 100,
-    };
-  });
+export async function getConnectPackages(_req: Request, res: Response): Promise<void> {
+  const packages = Object.entries(CONNECT_PACKAGES).map(([key, p]) => ({
+    key,
+    connects: p.connects,
+    priceInPaise: p.priceInPaise,
+    priceInRupees: p.priceInPaise / 100,
+    label: `${p.connects} Connects`,
+    perConnect: Math.round((p.priceInPaise / 100 / p.connects) * 10) / 10,
+  }));
   sendSuccess(res, packages);
 }
 
@@ -83,62 +54,19 @@ export async function createConnectOrder(req: AuthenticatedRequest, res: Respons
 
   if (!pkg) { sendError(res, 'Invalid package key', 400); return; }
 
-  // Currency is determined by the contractor's signup country, not the client,
-  // so the price can't be tampered with from the app.
-  const user = await prisma.user.findUnique({
-    where: { id: req.user!.userId },
-    select: { country: true },
-  });
-  const currency = currencyForCountry(user?.country);
-  const meta = CURRENCY_META[currency];
-  const amountMinor = pkg.prices[currency];
-
   try {
-    // ── India → Razorpay (INR) ──────────────────────────────────────────────
-    if (meta.gateway === 'razorpay') {
-      const order = await razorpay.orders.create({
-        amount: amountMinor,
-        currency,
-        receipt: `connects_${packageKey}_${Date.now()}`,
-        notes: { packageKey, connects: String(pkg.connects) },
-      });
-
-      sendSuccess(res, {
-        gateway: 'razorpay',
-        orderId: order.id,
-        amount: order.amount,
-        currency: order.currency,
-        key: process.env.RAZORPAY_KEY_ID,
-        packageKey,
-      });
-      return;
-    }
-
-    // ── International → Stripe (AED/SGD …) ─────────────────────────────────────
-    if (!stripeEnabled()) {
-      sendError(
-        res,
-        'International checkout is launching soon for your region. Please contact support to buy connects.',
-        503,
-      );
-      return;
-    }
-
-    const intent = await stripe.paymentIntents.create({
-      amount: amountMinor,
-      currency: currency.toLowerCase(),
-      automatic_payment_methods: { enabled: true },
-      metadata: { userId: req.user!.userId, packageKey, connects: String(pkg.connects) },
+    const order = await razorpay.orders.create({
+      amount: pkg.priceInPaise,
+      currency: 'INR',
+      receipt: `connects_${packageKey}_${Date.now()}`,
+      notes: { packageKey, connects: String(pkg.connects) },
     });
 
     sendSuccess(res, {
-      gateway: 'stripe',
-      clientSecret: intent.client_secret,
-      paymentIntentId: intent.id,
-      amount: amountMinor,
-      currency,
-      key: process.env.STRIPE_PUBLISHABLE_KEY,
-      packageKey,
+      orderId: order.id,
+      amount: order.amount,
+      currency: order.currency,
+      key: process.env.RAZORPAY_KEY_ID,
     });
   } catch (err: unknown) {
     console.error('[Connects] createConnectOrder error:', err);
@@ -189,9 +117,6 @@ export async function verifyAndCreditConnects(req: AuthenticatedRequest, res: Re
     return;
   }
 
-  // Razorpay path is always INR.
-  const amountMinor = pkg.prices.INR;
-
   // Credit connects atomically
   const [updatedUser] = await prisma.$transaction([
     prisma.user.update({
@@ -204,80 +129,11 @@ export async function verifyAndCreditConnects(req: AuthenticatedRequest, res: Re
         userId,
         type: 'purchase',
         amount: pkg.connects,
-        description: `Purchased ${pkg.connects} connects (${packageKey} package) — ₹${amountMinor / 100}`,
+        description: `Purchased ${pkg.connects} connects (${packageKey} package) — ₹${pkg.priceInPaise / 100}`,
         razorpayOrderId:   razorpay_order_id,
         razorpayPaymentId: razorpay_payment_id,
         razorpaySignature: razorpay_signature,
         packageKey,
-        currency: 'INR',
-        gateway: 'razorpay',
-        amountMinor,
-      },
-    }),
-  ]);
-
-  sendSuccess(res, { balance: updatedUser.connectsBalance }, `${pkg.connects} connects added to your account`);
-}
-
-// ─── Step 2 (international): confirm Stripe payment + credit connects ──────────
-
-export async function verifyStripePayment(req: AuthenticatedRequest, res: Response): Promise<void> {
-  const userId = req.user!.userId;
-  const { paymentIntentId, packageKey } = req.body as {
-    paymentIntentId: string;
-    packageKey: PackageKey;
-  };
-
-  if (!stripeEnabled()) { sendError(res, 'International payments are not configured', 503); return; }
-  if (!paymentIntentId) { sendError(res, 'Missing paymentIntentId', 400); return; }
-
-  const pkg = CONNECT_PACKAGES[packageKey];
-  if (!pkg) { sendError(res, 'Invalid package key', 400); return; }
-
-  // Verify the payment with Stripe directly — never trust the client.
-  let intent;
-  try {
-    intent = await stripe.paymentIntents.retrieve(paymentIntentId);
-  } catch (err) {
-    console.error('[Connects] stripe retrieve error:', err);
-    sendError(res, 'Could not verify payment', 502);
-    return;
-  }
-
-  if (intent.status !== 'succeeded') { sendError(res, 'Payment not completed', 400); return; }
-  if (intent.metadata?.userId && intent.metadata.userId !== userId) {
-    sendError(res, 'Payment does not belong to this user', 403); return;
-  }
-
-  // Idempotency guard: one credit per PaymentIntent
-  const existing = await prisma.connectTransaction.findFirst({
-    where: { stripePaymentIntentId: paymentIntentId },
-  });
-  if (existing) {
-    const user = await prisma.user.findUnique({ where: { id: userId }, select: { connectsBalance: true } });
-    sendSuccess(res, { balance: user?.connectsBalance ?? 0 }, 'Already credited');
-    return;
-  }
-
-  const currency = (intent.currency ?? 'inr').toUpperCase();
-
-  const [updatedUser] = await prisma.$transaction([
-    prisma.user.update({
-      where: { id: userId },
-      data: { connectsBalance: { increment: pkg.connects } },
-      select: { connectsBalance: true },
-    }),
-    prisma.connectTransaction.create({
-      data: {
-        userId,
-        type: 'purchase',
-        amount: pkg.connects,
-        description: `Purchased ${pkg.connects} connects (${packageKey} package) — ${currency} ${intent.amount / 100}`,
-        stripePaymentIntentId: paymentIntentId,
-        packageKey,
-        currency,
-        gateway: 'stripe',
-        amountMinor: intent.amount,
       },
     }),
   ]);
@@ -303,7 +159,7 @@ export async function getConnectCostForJob(req: AuthenticatedRequest, res: Respo
     isPriority,
     isSponsored: (job as any).isSponsored,
   });
-  if (cost === 0) { sendSuccess(res, { cost: 0, sponsored: true, balance: undefined, sufficient: true }); return; }
+  if (cost === 0) { sendSuccess(res, { cost: 0, sponsored: true, sufficient: true }); return; }
   const user = await prisma.user.findUnique({ where: { id: req.user!.userId }, select: { connectsBalance: true } });
   sendSuccess(res, { cost, balance: user?.connectsBalance ?? 0, sufficient: (user?.connectsBalance ?? 0) >= cost, sponsored: false });
 }
