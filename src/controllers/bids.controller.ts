@@ -5,7 +5,7 @@ import { getPagination, buildPaginatedResult } from '../utils/pagination';
 import { sendBidReceivedEmail, sendBidAcceptedEmail } from '../utils/email';
 import { formatMoney } from '../utils/money';
 import { sendPushToUser, userWantsPush } from '../utils/push';
-import { getConnectCost } from '../utils/connectCost';
+import { getConnectCost, resolveConnectCost } from '../utils/connectCost';
 import type { AuthenticatedRequest } from '../types';
 
 const BID_INCLUDE = {
@@ -59,18 +59,28 @@ export async function createBid(req: AuthenticatedRequest, res: Response): Promi
   if (existing) { sendError(res, 'You have already placed a bid on this job', 409); return; }
 
   // ── Connect check & atomic deduction ──────────────────────────────────────
-  const connectCost = getConnectCost(job.budget, job.budgetType ?? 'fixed', job.currency ?? 'USD', isPriority === true);
+  // Honours the FREE_BIDDING switch and the job's isSponsored (free-to-bid) flag.
+  const connectCost = resolveConnectCost({
+    budget: job.budget,
+    budgetType: job.budgetType,
+    currency: job.currency,
+    isPriority: isPriority === true,
+    isSponsored: (job as any).isSponsored,
+  });
 
   let bid;
   try {
     bid = await prisma.$transaction(async (tx) => {
-      // Re-read inside transaction to prevent race conditions
-      const contractor = await tx.user.findUnique({
-        where: { id: req.user!.userId },
-        select: { connectsBalance: true },
-      });
-      if (!contractor || contractor.connectsBalance < connectCost) {
-        throw new Error('INSUFFICIENT_CONNECTS');
+      // Free bid (FREE_BIDDING or a sponsored job) — never touch the wallet.
+      if (connectCost > 0) {
+        // Re-read inside transaction to prevent race conditions
+        const contractor = await tx.user.findUnique({
+          where: { id: req.user!.userId },
+          select: { connectsBalance: true },
+        });
+        if (!contractor || contractor.connectsBalance < connectCost) {
+          throw new Error('INSUFFICIENT_CONNECTS');
+        }
       }
 
       const createdBid = await tx.bid.create({
@@ -90,20 +100,22 @@ export async function createBid(req: AuthenticatedRequest, res: Response): Promi
         include: BID_INCLUDE,
       });
 
-      await tx.user.update({
-        where: { id: req.user!.userId },
-        data: { connectsBalance: { decrement: connectCost } },
-      });
+      if (connectCost > 0) {
+        await tx.user.update({
+          where: { id: req.user!.userId },
+          data: { connectsBalance: { decrement: connectCost } },
+        });
 
-      await tx.connectTransaction.create({
-        data: {
-          userId: req.user!.userId,
-          type: 'debit',
-          amount: connectCost,
-          bidId: createdBid.id,
-          description: `Used ${connectCost} connects to bid on "${job.title}"`,
-        },
-      });
+        await tx.connectTransaction.create({
+          data: {
+            userId: req.user!.userId,
+            type: 'debit',
+            amount: connectCost,
+            bidId: createdBid.id,
+            description: `Used ${connectCost} connects to bid on "${job.title}"`,
+          },
+        });
+      }
 
       return createdBid;
     });
